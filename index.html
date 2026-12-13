@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>福オカ都市ハイウェイ激走！煽られ豚骨カウンタードライブ</title>
+  <title>福オカ都市ハイウェイ激走！煽られ豚骨カウンタードライブ Ver.11</title>
   <style>
     * {
       box-sizing: border-box;
@@ -969,10 +969,10 @@
 
         <div class="setting-row">
           <div class="setting-label-row">
-            <span>🎵 BGM音量（エンジンビート）</span>
-            <span id="val-bgm" style="color:#fde047;">70%</span>
+            <span>🎵 BGM音量（ハイウェイサウンド）</span>
+            <span id="val-bgm" style="color:#fde047;">75%</span>
           </div>
-          <input type="range" id="slider-bgm" min="0" max="100" value="70" />
+          <input type="range" id="slider-bgm" min="0" max="100" value="75" />
         </div>
 
         <div class="setting-row">
@@ -1089,17 +1089,24 @@
 
   <script>
     /**
-     * 福オカ都市ハイウェイ激走！煽られ豚骨カウンタードライブ
-     * Complete single-file HTML5 Canvas arcade driving game with mobile visualViewport support.
+     * 福オカ都市ハイウェイ激走！煽られ豚骨カウンタードライブ Ver.11
+     * Complete self-contained HTML5 Canvas arcade driving game:
+     * - 5 escalating stages with unique stage bosses & slowdown gimmicks
+     * - Mobile-friendly 100dvh + visualViewport tracking & safe-area control lift
+     * - Independent BGM / SE / Voice volume sliders
+     * - Post-collision 1.8s invulnerability + safe spawn spacing control
+     * - Single-tone square-wave 3-stage continuous pulse BGM with end-of-loop rest
+     *   (plus dedicated higher-pitched, faster-tempo 3-stage pulse BGM during active boss fights)
+     * - Clean boss defeat state machine (prevents re-spawning, double-kills, or flickering re-appearance)
      */
 
     // =========================================================================
     // 1. PERSISTENT SETTINGS & HIGH SCORE STORAGE
     // =========================================================================
-    const STORAGE_KEY = 'fuku_oka_tonkotsu_release_prefs_v1';
+    const STORAGE_KEY = 'fuku_oka_tonkotsu_release_prefs_v11';
     const prefs = {
-      bgmVol: 0.7,
-      seVol: 0.8,
+      bgmVol: 0.75,
+      seVol: 0.80,
       voiceVol: 0.85,
       stickSens: 1.0,
       screenShake: true,
@@ -1107,13 +1114,15 @@
     };
 
     // =========================================================================
-    // 2. PROCEDURAL WEB AUDIO ENGINE (INDEPENDENT BGM, SE & VOICE VOLUMES)
+    // 2. PROCEDURAL WEB AUDIO ENGINE (3-STAGE PULSE BGM + SE + VOICE)
     // =========================================================================
     class SoundSystem {
       constructor() {
         this.ctx = null;
         this.engineOsc = null;
         this.engineGain = null;
+        this.bgmMasterGain = null;
+        this.bgmInputNode = null;
         this.bgmInterval = null;
         this.step = 0;
         this.lastSpeech = 0;
@@ -1130,14 +1139,34 @@
           if (this.ctx && this.ctx.state === 'suspended') {
             this.ctx.resume();
           }
+
+          // Dedicated BGM Master Bus with mid-range presence boost for smartphone speakers
+          if (this.ctx && !this.bgmMasterGain) {
+            const midBoost = this.ctx.createBiquadFilter();
+            midBoost.type = 'peaking';
+            midBoost.frequency.value = 1150;
+            midBoost.Q.value = 0.9;
+            midBoost.gain.value = 4.5;
+
+            const bgmGain = this.ctx.createGain();
+            bgmGain.gain.value = prefs.bgmVol;
+
+            midBoost.connect(bgmGain);
+            bgmGain.connect(this.ctx.destination);
+
+            this.bgmInputNode = midBoost;
+            this.bgmMasterGain = bgmGain;
+          }
+
+          // Subtle background engine hum
           if (this.ctx && !this.engineOsc) {
             const osc = this.ctx.createOscillator();
             const filter = this.ctx.createBiquadFilter();
             const gain = this.ctx.createGain();
             osc.type = 'triangle';
-            osc.frequency.value = 68;
+            osc.frequency.value = 66;
             filter.type = 'lowpass';
-            filter.frequency.value = 250;
+            filter.frequency.value = 210;
             gain.gain.value = 0;
             osc.connect(filter);
             filter.connect(gain);
@@ -1151,8 +1180,11 @@
       }
 
       applyVolumes() {
+        if (this.ctx && this.bgmMasterGain) {
+          this.bgmMasterGain.gain.setTargetAtTime(prefs.bgmVol, this.ctx.currentTime, 0.03);
+        }
         if (this.ctx && this.engineGain) {
-          const activeEngine = (state.mode === 'playing' && !state.paused) ? (0.042 * prefs.bgmVol) : 0;
+          const activeEngine = (state.mode === 'playing' && !state.paused) ? (0.022 * prefs.bgmVol) : 0;
           this.engineGain.gain.setTargetAtTime(activeEngine, this.ctx.currentTime, 0.05);
         }
         if (prefs.voiceVol <= 0.01 && 'speechSynthesis' in window) {
@@ -1165,71 +1197,79 @@
       updateEngine(kmh, isNitro) {
         if (!this.ctx || !this.engineOsc) return;
         const norm = Math.max(0, Math.min(1.6, (kmh - 70) / 130));
-        const freq = isNitro ? 172 : 64 + norm * 68;
+        const freq = isNitro ? 168 : 62 + norm * 64;
         this.engineOsc.frequency.setTargetAtTime(freq, this.ctx.currentTime, 0.05);
       }
 
+      // Single square-wave staccato pulse into the BGM master bus
+      triggerSinglePulse(freq, startTime, durationSec) {
+        if (!this.ctx || !this.bgmInputNode || freq <= 0) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(freq, startTime);
+
+        gain.gain.setValueAtTime(0.0001, startTime);
+        gain.gain.linearRampToValueAtTime(0.16, startTime + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
+
+        osc.connect(gain);
+        gain.connect(this.bgmInputNode);
+
+        osc.start(startTime);
+        osc.stop(startTime + durationSec + 0.01);
+      }
+
+      // Single-tone 3-stage continuous pulse BGM (4 pulses x 3 pitch stages = 12 pulses + 3-step pause per loop)
       startBGM() {
-        if (this.bgmInterval) clearInterval(this.bgmInterval);
-        const bass = [146.83, 220.00, 174.61, 220.00, 196.00, 261.63, 220.00, 174.61];
-        const lead = [293.66, 0, 349.23, 392.00, 440.00, 392.00, 349.23, 293.66];
+        if (this.bgmInterval) clearTimeout(this.bgmInterval);
+        this.step = 0;
 
-        this.bgmInterval = setInterval(() => {
-          if (prefs.bgmVol <= 0.01 || !this.ctx || state.mode !== 'playing' || state.paused) return;
-          const now = this.ctx.currentTime;
-          const idx = this.step % 8;
-          this.step++;
+        const repeatsPerStage = 4;
+        const restSteps = 3;
+        const totalLoopSteps = 3 * repeatsPerStage + restSteps; // 15 steps per loop (12 pulses + 3-step rest)
 
-          const vol = prefs.bgmVol;
+        const tickLoop = () => {
           const isNitro = state.nitroTimer > 0;
-          const pitch = isNitro ? 1.24 : Math.max(0.92, Math.min(1.2, state.speedKmh / 140));
+          // Only play boss BGM while the boss is alive and not in its dying fade-out
+          const isBoss = Boolean(state.boss && !state.boss.dying);
 
-          const bOsc = this.ctx.createOscillator();
-          const bGain = this.ctx.createGain();
-          bOsc.type = 'triangle';
-          bOsc.frequency.setValueAtTime(bass[idx] * pitch, now);
-          bGain.gain.setValueAtTime(0.075 * vol, now);
-          bGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
-          bOsc.connect(bGain);
-          bGain.connect(this.ctx.destination);
-          bOsc.start(now);
-          bOsc.stop(now + 0.14);
+          let stages = [110.0, 130.81, 164.81]; // Normal: A2 -> C3 -> E3
+          let stepMs = 115;
 
-          const len = Math.floor(this.ctx.sampleRate * 0.025);
-          const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-          const ch = buf.getChannelData(0);
-          for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / len);
-          const hat = this.ctx.createBufferSource();
-          hat.buffer = buf;
-          const hFilt = this.ctx.createBiquadFilter();
-          hFilt.type = 'highpass';
-          hFilt.frequency.value = idx % 2 === 1 ? 5800 : 8400;
-          const hGain = this.ctx.createGain();
-          hGain.gain.setValueAtTime((idx % 2 === 1 ? 0.048 : 0.022) * vol, now);
-          hGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.025);
-          hat.connect(hFilt);
-          hFilt.connect(hGain);
-          hGain.connect(this.ctx.destination);
-          hat.start(now);
-
-          if (lead[idx] > 0) {
-            const lOsc = this.ctx.createOscillator();
-            const lGain = this.ctx.createGain();
-            lOsc.type = 'sine';
-            lOsc.frequency.setValueAtTime(lead[idx] * pitch, now);
-            lGain.gain.setValueAtTime(0.04 * vol, now);
-            lGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
-            lOsc.connect(lGain);
-            lGain.connect(this.ctx.destination);
-            lOsc.start(now);
-            lOsc.stop(now + 0.13);
+          if (isBoss) {
+            stages = [329.63, 392.00, 493.88]; // Boss: higher-pitched E4 -> G4 -> B4
+            stepMs = 72;                       // Boss: faster pulse interval
+          } else if (isNitro) {
+            stages = [220.0, 261.63, 329.63];  // Turbo: A3 -> C4 -> E4
+            stepMs = 85;
           }
-        }, 135);
+
+          if (prefs.bgmVol > 0.01 && this.ctx && state.mode === 'playing' && !state.paused) {
+            const posInLoop = this.step % totalLoopSteps;
+            const activePulses = 3 * repeatsPerStage; // 12 pulses
+
+            if (posInLoop < activePulses) {
+              const stageIndex = Math.floor(posInLoop / repeatsPerStage); // 0, 1, 2
+              const freq = stages[stageIndex];
+              const pulseDur = (stepMs / 1000) * 0.65;
+              this.triggerSinglePulse(freq, this.ctx.currentTime, pulseDur);
+            }
+            this.step++;
+          }
+
+          if (state.mode === 'playing') {
+            this.bgmInterval = setTimeout(tickLoop, stepMs);
+          }
+        };
+
+        tickLoop();
       }
 
       stopBGM() {
         if (this.bgmInterval) {
-          clearInterval(this.bgmInterval);
+          clearTimeout(this.bgmInterval);
           this.bgmInterval = null;
         }
         this.applyVolumes();
@@ -1251,7 +1291,7 @@
           filter.type = 'bandpass';
           filter.frequency.value = 920;
           gain.gain.setValueAtTime(0.001, now);
-          gain.gain.linearRampToValueAtTime(0.12 * v, now + 0.02);
+          gain.gain.linearRampToValueAtTime(0.11 * v, now + 0.02);
           gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
           osc.connect(filter);
           filter.connect(gain);
@@ -1271,7 +1311,7 @@
         osc.type = 'sawtooth';
         osc.frequency.setValueAtTime(320, now);
         osc.frequency.exponentialRampToValueAtTime(920, now + 0.16);
-        gain.gain.setValueAtTime(0.2 * prefs.seVol, now);
+        gain.gain.setValueAtTime(0.18 * prefs.seVol, now);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
         osc.connect(gain);
         gain.connect(this.ctx.destination);
@@ -1290,7 +1330,7 @@
           const gain = this.ctx.createGain();
           osc.type = 'sine';
           osc.frequency.setValueAtTime(f, now + i * 0.035);
-          gain.gain.setValueAtTime(0.16 * v, now + i * 0.035);
+          gain.gain.setValueAtTime(0.15 * v, now + i * 0.035);
           gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.035 + 0.16);
           osc.connect(gain);
           gain.connect(this.ctx.destination);
@@ -1315,7 +1355,7 @@
         filt.frequency.setValueAtTime(800, now);
         filt.frequency.exponentialRampToValueAtTime(1900, now + 0.12);
         const gain = this.ctx.createGain();
-        gain.gain.setValueAtTime(0.36 * prefs.seVol, now);
+        gain.gain.setValueAtTime(0.32 * prefs.seVol, now);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
         src.connect(filt);
         filt.connect(gain);
@@ -1339,7 +1379,7 @@
         filt.frequency.setValueAtTime(520, now);
         filt.frequency.exponentialRampToValueAtTime(85, now + 0.34);
         const gain = this.ctx.createGain();
-        gain.gain.setValueAtTime(0.38 * prefs.seVol, now);
+        gain.gain.setValueAtTime(0.34 * prefs.seVol, now);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
         src.connect(filt);
         filt.connect(gain);
@@ -1357,7 +1397,7 @@
         osc.type = 'sawtooth';
         osc.frequency.setValueAtTime(120, now);
         osc.frequency.exponentialRampToValueAtTime(480, now + 0.42);
-        gain.gain.setValueAtTime(0.24 * prefs.seVol, now);
+        gain.gain.setValueAtTime(0.22 * prefs.seVol, now);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.46);
         osc.connect(gain);
         gain.connect(this.ctx.destination);
@@ -1376,7 +1416,7 @@
           const gain = this.ctx.createGain();
           osc.type = 'sine';
           osc.frequency.setValueAtTime(f, now + i * 0.045);
-          gain.gain.setValueAtTime(0.16 * v, now + i * 0.045);
+          gain.gain.setValueAtTime(0.15 * v, now + i * 0.045);
           gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.045 + 0.15);
           osc.connect(gain);
           gain.connect(this.ctx.destination);
@@ -1396,7 +1436,7 @@
         osc.frequency.setValueAtTime(220, now);
         osc.frequency.linearRampToValueAtTime(520, now + 0.35);
         osc.frequency.linearRampToValueAtTime(260, now + 0.7);
-        gain.gain.setValueAtTime(0.16 * prefs.seVol, now);
+        gain.gain.setValueAtTime(0.15 * prefs.seVol, now);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.75);
         osc.connect(gain);
         gain.connect(this.ctx.destination);
@@ -1414,7 +1454,7 @@
         osc.type = 'sine';
         osc.frequency.setValueAtTime(420, now);
         osc.frequency.linearRampToValueAtTime(190, now + 0.24);
-        gain.gain.setValueAtTime(0.18 * prefs.seVol, now);
+        gain.gain.setValueAtTime(0.17 * prefs.seVol, now);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
         osc.connect(gain);
         gain.connect(this.ctx.destination);
@@ -1634,7 +1674,6 @@
     }
 
     function getPlayerAnchorY() {
-      // Slightly higher on mobile portrait so lifted controls never overlap the player or rear tailgater
       return isCompactMobile() ? H * 0.59 : H * 0.68;
     }
 
@@ -1679,6 +1718,8 @@
       rage: 10,
       borderSplash: 0,
       hitStop: 0,
+      invulnTimer: 0,      // 1.8s post-crash invulnerability timer
+      spawnHoldTimer: 0,   // Brief spawn pause right after a crash so lane stays open
       shieldTimer: 0,
       nitroTimer: 0,
       highbeamTimer: 0,
@@ -1690,6 +1731,9 @@
       tauntCooldown: 0,
       slipTimer: 0,
       slipDir: 0,
+      bossDefeated: false,        // Guard: true once the current stage's boss is defeated
+      stageTransitioning: false,  // Guard: true while transitioning to next stage or result
+      stageTransitionTimer: 0,    // Countdown timer for smooth post-boss transition
       stats: {
         kills: 0,
         dodges: 0,
@@ -1774,7 +1818,6 @@
 
       const el = document.createElement('div');
       const cx = Math.max(105, Math.min(W - 105, x));
-      // Keep speech bubble clearly above lifted mobile controls
       const bottomSafeMargin = isCompactMobile() ? 165 : 105;
       const cy = Math.max(64, Math.min(H - bottomSafeMargin, y));
       el.className = 'taunt-bubble';
@@ -1784,6 +1827,35 @@
       setTimeout(() => {
         if (el.parentNode) el.remove();
       }, 2200);
+    }
+
+    /**
+     * Grants 1.8s post-crash invulnerability and clears/pushes aside any
+     * overlapping obstacles in the immediate vicinity so the player cannot take
+     * unavoidable chain-collisions.
+     */
+    function triggerPostCrashSafety(hitCar = null) {
+      state.invulnTimer = 1.8;
+      state.spawnHoldTimer = 0.85;
+
+      for (let i = state.traffic.length - 1; i >= 0; i--) {
+        const c = state.traffic[i];
+        if (c === hitCar) {
+          state.traffic.splice(i, 1);
+          continue;
+        }
+        if (!c.blasted && Math.abs(c.y - state.player.y) < 230) {
+          c.blasted = true;
+          c.vx = (c.x < state.player.x ? -1 : 1) * 340;
+          c.vy = -420;
+        }
+      }
+
+      for (let i = state.gimmicks.length - 1; i >= 0; i--) {
+        if (Math.abs(state.gimmicks[i].y - state.player.y) < 240) {
+          state.gimmicks.splice(i, 1);
+        }
+      }
     }
 
     // =========================================================================
@@ -1909,6 +1981,9 @@
 
       state.stageIdx = 0;
       state.boss = null;
+      state.bossDefeated = false;
+      state.stageTransitioning = false;
+      state.stageTransitionTimer = 0;
       state.traffic = [];
       state.gimmicks = [];
       state.landmarks = [];
@@ -1937,11 +2012,16 @@
       state.rage = 10;
       state.borderSplash = 0;
       state.borderBlobs = [];
+      state.invulnTimer = 1.2;
+      state.spawnHoldTimer = 0;
       state.nitroTimer = 0;
       state.shieldTimer = 0;
       state.slipTimer = 0;
       state.hitStop = 0;
       state.boss = null;
+      state.bossDefeated = false;
+      state.stageTransitioning = false;
+      state.stageTransitionTimer = 0;
       state.stats = { kills: 0, dodges: 0, bossesDefeated: 0 };
       input.brake = false;
       input.keyLeft = false;
@@ -1985,13 +2065,17 @@
       const stg = STAGES[idx];
       state.distanceLeft = stg.distance;
       state.boss = null;
+      state.bossDefeated = false;
+      state.stageTransitioning = false;
+      state.stageTransitionTimer = 0;
       state.traffic = [];
       state.gimmicks = [];
       state.bombs = [];
       state.bowls = [];
       state.items = [];
       state.landmarks = [];
-      state.gimmickTimer = 2.2;
+      state.gimmickTimer = 2.4;
+      state.invulnTimer = Math.max(state.invulnTimer, 1.0);
       tauntLayer.innerHTML = '';
 
       const models = ['vip', 'minivan', 'yatai'];
@@ -2010,7 +2094,7 @@
       setTimeout(() => { banner.style.display = 'none'; }, 1900);
 
       setTimeout(() => {
-        if (state.mode === 'playing' && !state.paused && !state.boss) {
+        if (state.mode === 'playing' && !state.paused && !state.boss && !state.bossDefeated) {
           spawnTauntBubble(state.player.x, state.player.y + 70);
           sfx.playHorn();
         }
@@ -2018,6 +2102,9 @@
     }
 
     function spawnStageBoss() {
+      // Prevent spawning if a boss is already present, already defeated in this stage, or transitioning
+      if (state.boss || state.bossDefeated || state.stageTransitioning) return;
+
       const stg = STAGES[state.stageIdx];
       const bCfg = stg.boss;
       state.boss = {
@@ -2035,7 +2122,10 @@
         h: 112,
         phase: 0,
         fireTimer: 1.4,
-        flashTimer: 0
+        flashTimer: 0,
+        dying: false,
+        dyingTimer: 0,
+        explosionBurstTimer: 0
       };
 
       state.traffic = [];
@@ -2054,8 +2144,19 @@
     }
 
     function defeatStageBoss() {
-      if (!state.boss) return;
+      // Double-defeat & re-trigger guard
+      if (!state.boss || state.bossDefeated || state.boss.dying) return;
+
       const b = state.boss;
+      b.hp = 0;
+      b.dying = true;
+      b.dyingTimer = 1.2; // 1.2s continuous explosion & fade-out sequence
+      b.explosionBurstTimer = 0.14;
+
+      state.bossDefeated = true;
+      state.stageTransitioning = true;
+      state.stageTransitionTimer = 1.25;
+
       const bonus = 1500 + (state.stageIdx + 1) * 500;
       state.score += bonus;
       state.stats.bossesDefeated += 1;
@@ -2066,24 +2167,14 @@
       addParticles(b.x, b.y, ['#facc15', '#f97316', '#ef4444', '#ffffff'], 45);
       addPopup(b.x, b.y, `💥ボス撃破！ +${bonus}`, '#fef08a', 24);
 
-      state.boss = null;
       state.bowls = [];
-
-      if (state.stageIdx + 1 < STAGES.length) {
-        state.hp = Math.min(100, state.hp + 25);
-        setTimeout(() => {
-          if (state.mode === 'playing') initStage(state.stageIdx + 1);
-        }, 900);
-      } else {
-        setTimeout(() => {
-          if (state.mode === 'playing') finishGame(true);
-        }, 900);
-      }
     }
 
     function finishGame(cleared) {
       state.mode = 'result';
       state.paused = false;
+      state.boss = null;
+      state.stageTransitioning = false;
       sfx.stopBGM();
       resetJoystick();
       tauntLayer.innerHTML = '';
@@ -2305,7 +2396,7 @@
     document.getElementById('btn-nitro').addEventListener('click', () => activateNitro());
 
     // =========================================================================
-    // 8. SPAWNERS (LANDMARKS, TRAFFIC, SLOWDOWN GIMMICKS, ITEMS, RAMEN)
+    // 8. SAFE-SPACING SPAWNERS (PREVENTS UNAVOIDABLE WALLS & SUDDEN SPAWNS)
     // =========================================================================
     function spawnLandmark(y = -150) {
       const stg = STAGES[state.stageIdx];
@@ -2315,28 +2406,51 @@
       state.landmarks.push({ side, label, isBillboard, y });
     }
 
-    function spawnCivilianCar() {
-      const spawnY = -110;
-      const occupiedLanes = new Set();
+    function getSafeSpawnLanes(spawnY = -135) {
+      const blockedLanes = new Set();
+      const nearBandLanes = new Set();
 
       state.traffic.forEach(c => {
-        if (!c.blasted && Math.abs(c.y - spawnY) < 230) {
-          occupiedLanes.add(c.lane);
+        if (c.blasted) return;
+        const dy = Math.abs(c.y - spawnY);
+        if (dy < 260) {
+          blockedLanes.add(c.lane);
+          nearBandLanes.add(c.lane);
+        } else if (dy < 340) {
+          blockedLanes.add(c.lane);
         }
       });
 
-      if (occupiedLanes.size >= 2) return;
+      state.gimmicks.forEach(g => {
+        const dy = Math.abs(g.y - spawnY);
+        if (dy < 260) {
+          blockedLanes.add(g.lane);
+          nearBandLanes.add(g.lane);
+        }
+      });
 
-      const availableLanes = [];
+      if (nearBandLanes.size >= 2) return [];
+
+      const playerLane = Math.floor((state.player.x - getRoadGeometry().left) / getRoadGeometry().laneW);
+
+      const safe = [];
       for (let l = 0; l < LANES; l++) {
-        if (!occupiedLanes.has(l)) availableLanes.push(l);
+        if (blockedLanes.has(l)) continue;
+        if (state.invulnTimer > 0 && l === playerLane) continue;
+        safe.push(l);
       }
+      return safe;
+    }
+
+    function spawnCivilianCar() {
+      const spawnY = -135;
+      const availableLanes = getSafeSpawnLanes(spawnY);
       if (availableLanes.length === 0) return;
 
-      if (state.stageIdx >= 1 && availableLanes.length >= 3 && Math.random() < 0.26) {
+      if (state.stageIdx >= 1 && availableLanes.length >= 3 && Math.random() < 0.24) {
         const laneA = availableLanes[0];
         const laneB = availableLanes[1];
-        const blockSpeed = 88 + state.stageIdx * 4;
+        const blockSpeed = 90 + state.stageIdx * 4;
         [laneA, laneB].forEach(ln => {
           state.traffic.push({
             kind: 'blocker',
@@ -2378,22 +2492,9 @@
     }
 
     function spawnSlowdownGimmick() {
-      if (state.boss) return;
-      const spawnY = -90;
-      const occupiedLanes = new Set();
-      state.traffic.forEach(c => {
-        if (!c.blasted && Math.abs(c.y - spawnY) < 220) occupiedLanes.add(c.lane);
-      });
-      state.gimmicks.forEach(g => {
-        if (Math.abs(g.y - spawnY) < 220) occupiedLanes.add(g.lane);
-      });
-
-      if (occupiedLanes.size >= 2) return;
-
-      const openLanes = [];
-      for (let l = 0; l < LANES; l++) {
-        if (!occupiedLanes.has(l)) openLanes.push(l);
-      }
+      if (state.boss || state.bossDefeated) return;
+      const spawnY = -110;
+      const openLanes = getSafeSpawnLanes(spawnY);
       if (openLanes.length === 0) return;
 
       const lane = openLanes[Math.floor(Math.random() * openLanes.length)];
@@ -2584,6 +2685,8 @@
     function updateGameplay(dt, padAxis) {
       const stg = STAGES[state.stageIdx];
       const isNitro = state.nitroTimer > 0;
+      const isInvuln = state.invulnTimer > 0;
+      const isBossActive = Boolean(state.boss && !state.boss.dying);
 
       // 1. Speed & Road Scroll
       if (isNitro) {
@@ -2598,8 +2701,8 @@
       sfx.updateEngine(state.speedKmh, isNitro);
 
       state.roadScroll = (state.roadScroll + pxPerSec * dt) % 80;
-      if (!state.boss) {
-        state.distanceLeft -= (state.speedKmh / 3.6) * dt;
+      if (!state.boss && !state.bossDefeated && !state.stageTransitioning) {
+        state.distanceLeft = Math.max(0, state.distanceLeft - (state.speedKmh / 3.6) * dt);
       }
       state.score += Math.floor(state.speedKmh * dt * 0.45);
 
@@ -2617,6 +2720,8 @@
         state.bombRecharge = 0;
       }
 
+      if (state.invulnTimer > 0) state.invulnTimer = Math.max(0, state.invulnTimer - dt);
+      if (state.spawnHoldTimer > 0) state.spawnHoldTimer = Math.max(0, state.spawnHoldTimer - dt);
       if (state.nitroTimer > 0) state.nitroTimer -= dt;
       if (state.shieldTimer > 0) state.shieldTimer -= dt;
       if (state.highbeamTimer > 0) state.highbeamTimer -= dt;
@@ -2654,7 +2759,7 @@
 
       // 3. Approaching Rear Tailgater
       const t = state.tailgater;
-      if (t.stunnedTimer > 0 || state.boss) {
+      if (t.stunnedTimer > 0 || state.boss || state.bossDefeated || state.stageTransitioning) {
         if (t.stunnedTimer > 0) t.stunnedTimer -= dt;
         state.rearGapM = Math.min(35, state.rearGapM + 15 * dt);
       } else {
@@ -2673,7 +2778,7 @@
       const desiredTailY = closestY + normalizedGap * (offscreenY - closestY);
       t.y += (desiredTailY - t.y) * (1 - Math.exp(-9 * dt));
 
-      const isRearThreat = (state.speedKmh <= 108 || state.rearGapM <= 11) && !isNitro && !state.boss;
+      const isRearThreat = (state.speedKmh <= 108 || state.rearGapM <= 11) && !isNitro && !state.boss && !state.bossDefeated && !isInvuln;
 
       if (isRearThreat && t.stunnedTimer <= 0) {
         state.rage = Math.min(100, state.rage + 44 * dt);
@@ -2684,7 +2789,7 @@
       state.throwCooldown -= dt;
       state.tauntCooldown -= dt;
 
-      if ((isRearThreat || state.rage >= 68) && t.stunnedTimer <= 0 && !isNitro && !state.boss) {
+      if ((isRearThreat || state.rage >= 68) && t.stunnedTimer <= 0 && !isNitro && !state.boss && !state.bossDefeated && !isInvuln) {
         if (state.throwCooldown <= 0) {
           launchRamenFromTailgater();
           state.throwCooldown = Math.max(1.1, 2.0 - state.stageIdx * 0.22);
@@ -2710,7 +2815,7 @@
 
         let detonated = false;
 
-        if (state.boss) {
+        if (isBossActive) {
           const b = state.boss;
           if (Math.abs(bm.x - b.x) < b.w * 0.55 && Math.abs(bm.y - b.y) < b.h * 0.55) {
             b.hp = Math.max(0, b.hp - 40);
@@ -2757,7 +2862,7 @@
       }
 
       // 6. Slowdown Gimmicks Spawner & Update
-      if (!state.boss) {
+      if (!state.boss && !state.bossDefeated && !state.stageTransitioning && state.spawnHoldTimer <= 0) {
         state.gimmickTimer -= dt;
         if (state.gimmickTimer <= 0) {
           spawnSlowdownGimmick();
@@ -2779,21 +2884,25 @@
             addParticles(g.x, g.y, ['#facc15', '#f97316'], 16);
             continue;
           }
+          if (isInvuln) {
+            continue;
+          }
           if (g.type === 'barricade') {
             state.gimmicks.splice(i, 1);
-            state.speedKmh = Math.max(78, state.speedKmh - 42);
+            state.speedKmh = Math.max(92, state.speedKmh - 36);
             state.hp = Math.max(0, state.hp - 10);
             state.combo = 0;
+            triggerPostCrashSafety();
             sfx.playExplosion();
             microShake();
-            addPopup(state.player.x, state.player.y - 36, '🚧バリケード衝突！大幅減速！', '#f87171', 16);
+            addPopup(state.player.x, state.player.y - 36, '🚧バリケード衝突！ -10', '#f87171', 16);
             continue;
           } else if (g.type === 'soup_slick') {
-            state.speedKmh = Math.max(85, state.speedKmh - 32);
-            state.slipTimer = 0.65;
+            state.speedKmh = Math.max(95, state.speedKmh - 26);
+            state.slipTimer = 0.55;
             state.slipDir = Math.random() < 0.5 ? -1 : 1;
             sfx.playSlip();
-            addPopup(state.player.x, state.player.y - 36, '🍜背脂スリップ＆減速！', '#fde047', 16);
+            addPopup(state.player.x, state.player.y - 36, '🍜背脂スリップ！', '#fde047', 16);
           }
         }
 
@@ -2801,7 +2910,7 @@
       }
 
       // 7. Ahead Civilian Traffic Update
-      if (!state.boss) {
+      if (!state.boss && !state.bossDefeated && !state.stageTransitioning && state.spawnHoldTimer <= 0) {
         state.spawnTimer -= dt;
         if (state.spawnTimer <= 0) {
           spawnCivilianCar();
@@ -2841,14 +2950,15 @@
             Math.abs(c.y - state.player.y) < (c.h + state.player.h) * 0.41) {
           if (isNitro) {
             blastCarAway(c, '🔥ターボ撃墜！');
-          } else {
+          } else if (!isInvuln) {
             state.hp = Math.max(0, state.hp - 15);
-            state.speedKmh = 95;
+            state.speedKmh = 102;
             state.combo = 0;
-            c.y -= 115;
             sfx.playExplosion();
             microShake();
+            addParticles(c.x, c.y, ['#f87171', '#fef08a', '#ffffff'], 20);
             addPopup(state.player.x, state.player.y - 34, '💥衝突！ -15', '#f87171', 16);
+            triggerPostCrashSafety(c);
           }
         }
 
@@ -2857,48 +2967,64 @@
         }
       }
 
-      // 8. Stage Boss Update & Multi-Bowl Ramen Spread Attacks
+      // 8. Stage Boss Update (Active Attack Phase vs. 1.2s Dying Explosion Fade-Out)
       if (state.boss) {
         const b = state.boss;
-        b.y += (b.targetY - b.y) * Math.min(1, 3.2 * dt);
-        b.phase += dt * (1.5 + state.stageIdx * 0.25);
-        const { left: rLeft, right: rRight } = getRoadGeometry();
-        const span = (rRight - rLeft) * 0.36;
-        b.x = W / 2 + Math.sin(b.phase) * span;
+        if (b.dying) {
+          // Smooth 1.2s continuous explosion & fade-out without re-appearing
+          b.dyingTimer -= dt;
+          b.explosionBurstTimer -= dt;
+          b.y -= 18 * dt;
+          if (b.explosionBurstTimer <= 0) {
+            b.explosionBurstTimer = 0.14;
+            const ox = b.x + (Math.random() - 0.5) * b.w * 0.9;
+            const oy = b.y + (Math.random() - 0.5) * b.h * 0.9;
+            addParticles(ox, oy, ['#facc15', '#f97316', '#ef4444', '#ffffff'], 16);
+          }
+          if (b.dyingTimer <= 0) {
+            state.boss = null;
+          }
+        } else {
+          b.y += (b.targetY - b.y) * Math.min(1, 3.2 * dt);
+          b.phase += dt * (1.5 + state.stageIdx * 0.25);
+          const { left: rLeft, right: rRight } = getRoadGeometry();
+          const span = (rRight - rLeft) * 0.36;
+          b.x = W / 2 + Math.sin(b.phase) * span;
 
-        if (b.flashTimer > 0) b.flashTimer -= dt;
+          if (b.flashTimer > 0) b.flashTimer -= dt;
 
-        if (isNitro && Math.abs(b.x - state.player.x) < (b.w + state.player.w) * 0.45 &&
-            Math.abs(b.y - state.player.y) < (b.h + state.player.h) * 0.45) {
-          b.hp = Math.max(0, b.hp - 80 * dt);
-          b.flashTimer = 0.1;
-          addParticles(b.x, b.y + 30, ['#facc15', '#f43f5e'], 4);
-          if (b.hp <= 0) defeatStageBoss();
-        }
+          if (isNitro && Math.abs(b.x - state.player.x) < (b.w + state.player.w) * 0.45 &&
+              Math.abs(b.y - state.player.y) < (b.h + state.player.h) * 0.45) {
+            b.hp = Math.max(0, b.hp - 80 * dt);
+            b.flashTimer = 0.1;
+            addParticles(b.x, b.y + 30, ['#facc15', '#f43f5e'], 4);
+            if (b.hp <= 0) defeatStageBoss();
+          }
 
-        if (state.boss) {
-          b.fireTimer -= dt;
-          if (b.fireTimer <= 0) {
-            b.fireTimer = b.fireRate;
-            const baseAng = Math.atan2(state.player.y - (b.y + b.h * 0.4), state.player.x - b.x);
-            const spd = 290 + state.stageIdx * 28;
-            const angles = b.spread === 1 ? [baseAng]
-              : b.spread === 2 ? [baseAng - 0.18, baseAng + 0.18]
-                : [baseAng - 0.26, baseAng, baseAng + 0.26];
+          if (state.boss && !state.boss.dying) {
+            b.fireTimer -= dt;
+            if (b.fireTimer <= 0) {
+              b.fireTimer = b.fireRate;
+              const baseAng = Math.atan2(state.player.y - (b.y + b.h * 0.4), state.player.x - b.x);
+              const spd = 290 + state.stageIdx * 28;
+              const angles = b.spread === 1 ? [baseAng]
+                : b.spread === 2 ? [baseAng - 0.18, baseAng + 0.18]
+                  : [baseAng - 0.26, baseAng, baseAng + 0.26];
 
-            angles.forEach((ang, idx) => {
-              state.bowls.push({
-                isKaedama: idx % 2 === 1,
-                x: b.x,
-                y: b.y + b.h * 0.42,
-                vx: Math.cos(ang) * spd,
-                vy: Math.sin(ang) * spd,
-                rot: 0,
-                r: 18,
-                dodged: false
+              angles.forEach((ang, idx) => {
+                state.bowls.push({
+                  isKaedama: idx % 2 === 1,
+                  x: b.x,
+                  y: b.y + b.h * 0.42,
+                  vx: Math.cos(ang) * spd,
+                  vy: Math.sin(ang) * spd,
+                  rot: 0,
+                  r: 18,
+                  dodged: false
+                });
               });
-            });
-            sfx.playHorn();
+              sfx.playHorn();
+            }
           }
         }
       }
@@ -2918,7 +3044,7 @@
             addParticles(b.x, b.y, ['#fef08a', '#f97316'], 14);
             addPopup(b.x, b.y, '🔥蒸発！+150', '#fda4af', 15);
             state.score += 150;
-          } else {
+          } else if (!isInvuln) {
             triggerPeripheralRamenSplash();
           }
           continue;
@@ -2982,13 +3108,26 @@
         if (pop.life <= 0) state.popups.splice(i, 1);
       }
 
-      // 12. End / Boss Trigger Check
+      // 12. End / Boss Trigger / Smooth Post-Boss Stage Transition
       if (state.hp <= 0) {
         finishGame(false);
         return;
       }
 
-      if (state.distanceLeft <= 0 && !state.boss) {
+      if (state.stageTransitioning) {
+        state.stageTransitionTimer -= dt;
+        if (state.stageTransitionTimer <= 0) {
+          state.stageTransitioning = false;
+          state.boss = null;
+          if (state.stageIdx + 1 < STAGES.length) {
+            state.hp = Math.min(100, state.hp + 25);
+            initStage(state.stageIdx + 1);
+          } else {
+            finishGame(true);
+            return;
+          }
+        }
+      } else if (state.distanceLeft <= 0 && !state.boss && !state.bossDefeated) {
         spawnStageBoss();
       }
 
@@ -3003,7 +3142,7 @@
 
       const distChip = document.getElementById('hud-dist-chip');
       const bossChip = document.getElementById('hud-boss-chip');
-      if (state.boss) {
+      if (state.boss && !state.boss.dying) {
         distChip.classList.add('hidden');
         bossChip.classList.remove('hidden');
         document.getElementById('hud-boss-name').textContent = `👹 ${state.boss.name}`;
@@ -3180,12 +3319,21 @@
       ctx.save();
       ctx.translate(b.x, b.y);
 
+      // Smooth fade-out and slight shrink during the 1.2s dying explosion sequence
+      if (b.dying) {
+        const ratio = Math.max(0, Math.min(1, b.dyingTimer / 1.2));
+        const flicker = Math.floor(b.dyingTimer * 24) % 2 === 0 ? 1.0 : 0.45;
+        ctx.globalAlpha = ratio * flicker;
+        const scale = 0.88 + 0.12 * ratio;
+        ctx.scale(scale, scale);
+      }
+
       ctx.fillStyle = 'rgba(0,0,0,0.55)';
       ctx.beginPath();
       ctx.roundRect(-b.w / 2 + 4, -b.h / 2 + 6, b.w, b.h, 12);
       ctx.fill();
 
-      ctx.fillStyle = b.flashTimer > 0 ? '#ffffff' : b.color;
+      ctx.fillStyle = (b.flashTimer > 0 || b.dying) ? '#ffffff' : b.color;
       ctx.strokeStyle = b.accent;
       ctx.lineWidth = 3.5;
       ctx.beginPath();
@@ -3197,11 +3345,11 @@
       ctx.fillRect(-b.w / 2 + 8, -b.h / 2 + 12, b.w - 16, 14);
       ctx.fillRect(-b.w / 2 + 8, b.h / 2 - 22, b.w - 16, 12);
 
-      ctx.fillStyle = '#fff';
+      ctx.fillStyle = b.dying ? '#dc2626' : '#fff';
       ctx.font = 'bold 9.5px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('👹 BOSS', 0, -2);
-      ctx.fillStyle = b.accent;
+      ctx.fillText(b.dying ? '💥 撃破！' : '👹 BOSS', 0, -2);
+      ctx.fillStyle = b.dying ? '#b91c1c' : b.accent;
       ctx.font = 'bold 8.5px sans-serif';
       ctx.fillText(b.name.slice(0, 9), 0, 12);
 
@@ -3319,6 +3467,20 @@
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.tilt);
+
+      // Blinking visual feedback during 1.8s post-crash invulnerability
+      if (state.invulnTimer > 0) {
+        const blink = Math.floor(state.invulnTimer * 18) % 2 === 0;
+        ctx.globalAlpha = blink ? 0.38 : 0.92;
+
+        ctx.strokeStyle = '#6ee7b7';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.arc(0, 0, p.h * 0.68, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
 
       if (state.nitroTimer > 0) {
         ctx.fillStyle = 'rgba(244, 63, 94, 0.48)';
