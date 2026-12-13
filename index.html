@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>福オカ都市ハイウェイ激走！煽られ豚骨カウンタードライブ</title>
   <style>
     * {
@@ -17,6 +17,7 @@
     html, body {
       width: 100vw;
       height: 100vh;
+      height: 100dvh;
       overflow: hidden;
       background: #04060b;
       color: #f8fafc;
@@ -24,9 +25,11 @@
     }
 
     #game-root {
-      position: relative;
+      position: fixed;
+      inset: 0;
       width: 100vw;
       height: 100vh;
+      height: 100dvh;
       overflow: hidden;
       background: #070b14;
     }
@@ -73,7 +76,7 @@
       left: 0;
       right: 0;
       z-index: 20;
-      padding: 8px 12px;
+      padding: max(8px, env(safe-area-inset-top, 8px)) 12px 8px;
       background: linear-gradient(180deg, rgba(4, 7, 15, 0.85) 0%, rgba(4, 7, 15, 0.35) 75%, rgba(4, 7, 15, 0) 100%);
       pointer-events: none;
     }
@@ -180,11 +183,11 @@
     }
 
     /* =========================================================================
-       CLEAN FLOATING CONTROLS
+       CLEAN FLOATING CONTROLS (DESKTOP DEFAULT + MOBILE SAFE-AREA LIFT)
        ========================================================================= */
     #floating-controls {
       position: absolute;
-      bottom: 14px;
+      bottom: 20px;
       left: 14px;
       right: 14px;
       z-index: 22;
@@ -342,6 +345,49 @@
       background: rgba(225, 29, 72, 0.9);
     }
 
+    /* Mobile & Portrait Browser Viewport Adjustments (e.g. Pixel 9 Android Chrome) */
+    @media (max-width: 768px), (pointer: coarse) {
+      #floating-controls {
+        bottom: calc(36px + env(safe-area-inset-bottom, 12px));
+        left: 10px;
+        right: 10px;
+      }
+    }
+
+    @media (max-width: 430px) {
+      #floating-controls {
+        bottom: calc(38px + env(safe-area-inset-bottom, 14px));
+        left: 8px;
+        right: 8px;
+      }
+      #joystick-zone {
+        width: 132px;
+        height: 92px;
+        border-radius: 24px;
+      }
+      #joystick-knob {
+        width: 42px;
+        height: 42px;
+      }
+      .float-cluster {
+        gap: 5px;
+      }
+      .float-btn {
+        width: 54px;
+        height: 58px;
+        border-radius: 15px;
+      }
+      .btn-bomb-float, .btn-turbo-float {
+        width: 58px;
+      }
+      .float-btn .ico {
+        font-size: 17px;
+      }
+      .float-btn .lbl {
+        font-size: 8.5px;
+      }
+    }
+
     /* =========================================================================
        TAUNT LAYER & STAGE CUT-IN
        ========================================================================= */
@@ -399,7 +445,7 @@
       flex-direction: column;
       align-items: center;
       justify-content: space-between;
-      padding: 18px 14px 14px;
+      padding: max(18px, env(safe-area-inset-top, 18px)) 14px max(18px, calc(16px + env(safe-area-inset-bottom, 0px)));
     }
 
     .title-top-bar {
@@ -442,7 +488,6 @@
       gap: 10px;
     }
 
-    /* Line 1: Subtitle Badge */
     .title-sub-badge {
       display: inline-block;
       background: linear-gradient(90deg, #e11d48, #f97316);
@@ -458,7 +503,6 @@
       transform: rotate(-1deg);
     }
 
-    /* Lines 2 & 3: Balanced Two-Line Title Block with Zero Mid-Word Wrapping */
     .title-logo-group {
       display: flex;
       flex-direction: column;
@@ -564,7 +608,7 @@
     .modal-card {
       width: 100%;
       max-width: 560px;
-      max-height: 90vh;
+      max-height: 86dvh;
       overflow-y: auto;
       background: #0f172a;
       border: 2px solid #475569;
@@ -804,7 +848,7 @@
     </div>
 
     <!-- =====================================================================
-         CLEAN FLOATING CONTROLS
+         CLEAN FLOATING CONTROLS (LIFTED ABOVE MOBILE NAV BARS)
          ===================================================================== -->
     <div id="floating-controls" class="hidden">
       <div id="joystick-zone">
@@ -1046,7 +1090,7 @@
   <script>
     /**
      * 福オカ都市ハイウェイ激走！煽られ豚骨カウンタードライブ
-     * Complete, bug-free, self-contained HTML5 Canvas arcade driving game.
+     * Complete single-file HTML5 Canvas arcade driving game with mobile visualViewport support.
      */
 
     // =========================================================================
@@ -1574,7 +1618,7 @@
     ];
 
     // =========================================================================
-    // 4. CANVAS, ANALOG JOYSTICK & GAME STATE
+    // 4. CANVAS, DYNAMIC VISUAL VIEWPORT & GAME STATE
     // =========================================================================
     const rootEl = document.getElementById('game-root');
     const canvas = document.getElementById('highwayCanvas');
@@ -1585,13 +1629,31 @@
     let H = 0;
     const LANES = 4;
 
+    function isCompactMobile() {
+      return W <= 768 && H > W;
+    }
+
+    function getPlayerAnchorY() {
+      // Slightly higher on mobile portrait so lifted controls never overlap the player or rear tailgater
+      return isCompactMobile() ? H * 0.59 : H * 0.68;
+    }
+
     function resize() {
-      W = window.innerWidth;
-      H = window.innerHeight;
+      W = window.visualViewport ? window.visualViewport.width : window.innerWidth;
+      H = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+      rootEl.style.width = `${W}px`;
+      rootEl.style.height = `${H}px`;
       canvas.width = W;
       canvas.height = H;
+      if (state.player) {
+        state.player.y = getPlayerAnchorY();
+      }
     }
     window.addEventListener('resize', resize);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', resize);
+      window.visualViewport.addEventListener('scroll', resize);
+    }
 
     const input = {
       joyAxis: 0,
@@ -1601,7 +1663,7 @@
     };
 
     const state = {
-      mode: 'title', // 'title' | 'playing' | 'result'
+      mode: 'title',
       paused: false,
       stageIdx: 0,
       distanceLeft: 1400,
@@ -1712,7 +1774,9 @@
 
       const el = document.createElement('div');
       const cx = Math.max(105, Math.min(W - 105, x));
-      const cy = Math.max(60, Math.min(H - 85, y));
+      // Keep speech bubble clearly above lifted mobile controls
+      const bottomSafeMargin = isCompactMobile() ? 165 : 105;
+      const cy = Math.max(64, Math.min(H - bottomSafeMargin, y));
       el.className = 'taunt-bubble';
       el.style.cssText = `left:${cx}px; top:${cy}px; background:#e11d48; color:#fff; border-color:#fef08a;`;
       el.textContent = `💢「${msg}」`;
@@ -1745,7 +1809,7 @@
       const rect = joyZone.getBoundingClientRect();
       const centerX = rect.left + rect.width / 2;
       const dx = clientX - centerX;
-      const visualTravel = 50;
+      const visualTravel = rect.width * 0.34;
       const clampedVisual = Math.max(-visualTravel, Math.min(visualTravel, dx));
       const rawNorm = Math.max(-1, Math.min(1, dx / STICK_RADIUS));
 
@@ -1884,7 +1948,7 @@
       input.keyRight = false;
 
       state.player.x = getLaneX(1);
-      state.player.y = H * 0.68;
+      state.player.y = getPlayerAnchorY();
       state.player.vx = 0;
       state.player.tilt = 0;
 
@@ -1947,7 +2011,7 @@
 
       setTimeout(() => {
         if (state.mode === 'playing' && !state.paused && !state.boss) {
-          spawnTauntBubble(state.player.x, H - 95);
+          spawnTauntBubble(state.player.x, state.player.y + 70);
           sfx.playHorn();
         }
       }, 500);
@@ -2269,7 +2333,6 @@
       }
       if (availableLanes.length === 0) return;
 
-      // From Stage 2+, occasionally spawn Parallel Slow Blockers (2 side-by-side slow cars)
       if (state.stageIdx >= 1 && availableLanes.length >= 3 && Math.random() < 0.26) {
         const laneA = availableLanes[0];
         const laneB = availableLanes[1];
@@ -2380,7 +2443,7 @@
         dodged: false
       });
 
-      spawnTauntBubble(t.x, Math.min(H - 85, t.y - 46));
+      spawnTauntBubble(t.x, Math.min(state.player.y + 75, t.y - 46));
     }
 
     function triggerPeripheralRamenSplash() {
@@ -2585,7 +2648,7 @@
         state.player.vx = 0;
       }
 
-      state.player.y = H * 0.68;
+      state.player.y = getPlayerAnchorY();
       const targetTilt = Math.max(-0.24, Math.min(0.24, state.player.vx * 0.00048));
       state.player.tilt += (targetTilt - state.player.tilt) * (1 - Math.exp(-18 * dt));
 
@@ -2631,7 +2694,7 @@
           state.tauntCooldown = 2.8;
           state.highbeamTimer = 0.32;
           sfx.playHorn();
-          spawnTauntBubble(t.x, Math.min(H - 85, t.y - 45));
+          spawnTauntBubble(t.x, Math.min(state.player.y + 75, t.y - 45));
         }
       }
 
@@ -2640,14 +2703,13 @@
       state.landmarks.forEach(l => l.y += pxPerSec * dt);
       state.landmarks = state.landmarks.filter(l => l.y < H + 150);
 
-      // 5. Forward-Firing Mentai Bombs (hits Gimmicks, Traffic, and Stage Boss!)
+      // 5. Forward-Firing Mentai Bombs
       for (let i = state.bombs.length - 1; i >= 0; i--) {
         const bm = state.bombs[i];
         bm.y += bm.vy * dt;
 
         let detonated = false;
 
-        // Check Boss hit
         if (state.boss) {
           const b = state.boss;
           if (Math.abs(bm.x - b.x) < b.w * 0.55 && Math.abs(bm.y - b.y) < b.h * 0.55) {
@@ -2663,7 +2725,6 @@
           }
         }
 
-        // Check Construction Barricade hit
         if (!detonated) {
           for (let gIdx = state.gimmicks.length - 1; gIdx >= 0; gIdx--) {
             const g = state.gimmicks[gIdx];
@@ -2679,7 +2740,6 @@
           }
         }
 
-        // Check Traffic hit
         if (!detonated) {
           for (let j = 0; j < state.traffic.length; j++) {
             const c = state.traffic[j];
@@ -2985,7 +3045,6 @@
       const stg = STAGES[state.stageIdx];
       const { left, right, roadW, laneW } = getRoadGeometry();
 
-      // 1. Dynamic Stage Sky / Bay Backdrop
       const skyGrad = ctx.createLinearGradient(0, 0, 0, H);
       skyGrad.addColorStop(0, stg.skyTop);
       skyGrad.addColorStop(1, '#060912');
@@ -2999,7 +3058,6 @@
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, W, H);
 
-      // Edge wind streaks during Turbo
       if (state.mode === 'playing' && state.nitroTimer > 0) {
         ctx.strokeStyle = 'rgba(251, 113, 133, 0.5)';
         ctx.lineWidth = 3;
@@ -3013,14 +3071,11 @@
         }
       }
 
-      // Roadside Landmarks
       state.landmarks.forEach(l => drawLandmark(l, left, right));
 
-      // 4-Lane Highway Asphalt
       ctx.fillStyle = stg.roadColor;
       ctx.fillRect(left, 0, roadW, H);
 
-      // Guardrails
       ctx.fillStyle = '#64748b';
       ctx.fillRect(left - 9, 0, 9, H);
       ctx.fillRect(right, 0, 9, H);
@@ -3028,7 +3083,6 @@
       ctx.fillRect(left - 3, 0, 3, H);
       ctx.fillRect(right, 0, 3, H);
 
-      // Lane Dividers
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.54)';
       ctx.lineWidth = 3;
       ctx.setLineDash([36, 44]);
@@ -3042,7 +3096,6 @@
       }
       ctx.setLineDash([]);
 
-      // Items, Gimmicks & Civilian Cars
       state.items.forEach(it => drawItem(it));
       state.gimmicks.forEach(g => drawGimmick(g));
       state.traffic.forEach(c => drawCivilianCar(c));
@@ -3056,7 +3109,6 @@
         state.bowls.forEach(b => drawBowl(b));
       }
 
-      // Particles & Popups
       state.particles.forEach(p => {
         ctx.save();
         ctx.globalAlpha = Math.max(0, p.life * 1.4);
